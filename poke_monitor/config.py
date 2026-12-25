@@ -13,8 +13,10 @@ ASSETS_DIR = os.path.join(DATA_DIR, "assets")
 # User-supplied animations (e.g. custom/pikachu/run.gif) that override the
 # downloaded walking art. Kept apart from ASSETS_DIR so a re-download never touches them.
 CUSTOM_DIR = os.path.join(DATA_DIR, "custom")
+SAVE_FILE = os.path.join(DATA_DIR, "save.json")
+LOG_FILE = os.path.join(DATA_DIR, "poke-monitor.log")
 
-# National dex number by name; drives which sprites get downloaded and the tray menu.
+# Species: national dex number by name; drives which sprites get downloaded and the tray menu.
 PETS = {
     "pikachu": 25,
     "charmander": 4,
@@ -29,7 +31,10 @@ SPRITE_SCALE = 0.75  # the source sprites are ~40-56px; this renders them at rou
 TRANSPARENT_KEY = "#ab23ff"
 
 TICK_MS = 40  # ~25 fps AI/physics tick
+SLOW_TICK_MS = 120  # used while every pet is asleep, hidden or paused
+SCAN_MS = 80  # how often to look at where the windows are
 STAND_FRAME_MS = 45  # time between frames of the standing animation (~20-25fps loop)
+STAND_DRAW_EVERY = 2  # redraw it only every Nth frame, to save CPU; the loop takes just as long (1 = every frame)
 
 EFFECT_COOLDOWN_MIN_MS, EFFECT_COOLDOWN_MAX_MS = 5000, 12000  # gap between special effects
 
@@ -48,5 +53,3 @@ SLEEP_CHANCE = 0.05
 RUN_CHANCE = 0.15
 CLIMB_CHANCE = 0.3
 FALL_OFF_CHANCE = 0.15
-
-PET_SIZE_FALLBACK = 48  # used before a sprite is loaded

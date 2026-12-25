@@ -34,21 +34,29 @@ window, napping and showing off their special effects.
 ## Controls
 
 - **Drag** a pet with the left mouse button to pick it up; release to drop it.
-- **Right-click** a pet to remove just that one.
+- **Right-click** a pet to put it away (bring it back from the tray menu) or release it for good.
 - **Right-click the tray icon** to:
   - toggle which poke pets are on your desktop
+  - **Add another** pet, including a second one of the same kind
   - **Pause / Resume** all movement
   - change **Size** (Small / Normal / Large) live
-  - tweak **Behavior**: allow climbing, allow sleeping, special effects, speed (Slow / Normal / Fast)
-  - toggle **Run at startup**
+  - tweak **Behavior**: allow climbing, allow sleeping, special effects, hide during fullscreen apps, speed (Slow / Normal / Fast)
+  - toggle **Run at startup** and **Check for updates**
   - **Quit**
 
 ![The tray menu: a checklist of poke pets, Pause, Size, Behavior with its submenu open, Run at startup and Quit](docs/tray-menu.png)
 
-*The tray menu, with the Behavior submenu open.*
+*The tray menu, with the Behavior submenu open (from an earlier version).*
+
+Your settings and pets are saved in `%LOCALAPPDATA%\Poke-Monitor\save.json`. If something
+goes wrong, details are in `poke-monitor.log` next to it.
+
+At launch, and daily while it runs, the app asks GitHub whether there is a newer release,
+and tells you if so. It never downloads or installs updates itself, and you can turn the
+check off.
 
 Pets that walk off either side of the screen along the taskbar come back in from
-the other side. Windows hidden behind other windows (or behind a fullscreen app)
+the other side; with several monitors they walk on to the next one first. Windows hidden behind other windows (or behind a fullscreen app)
 don't count as places to stand.
 
 ## What's next
@@ -59,7 +67,7 @@ evolutions, capturing new poke pets, and more. No promises on timing.
 
 ## Run from source
 
-Needs Windows and Python 3.10+.
+Needs Windows and Python 3.11+.
 
 ```bash
 pip install -r requirements.txt
@@ -81,17 +89,30 @@ Push a version tag and GitHub Actions builds the exe and attaches it to a Releas
 (`.github/workflows/release.yml`):
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+The tag has to match `__version__` in `poke_monitor/__init__.py`, or the build stops.
+
+## Run the tests
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest
 ```
 
 ## How it works
 
-- `poke_monitor/winutils.py` — asks Windows for the work area and the top edge of
-  every visible window, skipping windows hidden behind others, so pets know what
-  they can stand on.
-- `poke_monitor/pet.py` — one borderless, always-on-top, transparent Tk window per
-  pet, with a small state machine (idle / walk / run / sleep / fall / climb / drag).
+- `poke_monitor/winutils.py` — asks Windows for each monitor's work area and the top edge
+  of every visible window, skipping windows hidden behind others, so pets know what
+  they can stand on. Also spots fullscreen apps.
+- `poke_monitor/movement.py` — how pets move: a small state machine (idle / walk / run /
+  sleep / fall / climb / drag), with no drawing in it.
+- `poke_monitor/pet.py` — one borderless, always-on-top, transparent Tk window per pet.
+- `poke_monitor/roster.py` — the individual pets you own (id, species, level, xp), as
+  opposed to the species list in `config.py`. Nothing awards xp yet.
+- `poke_monitor/storage.py` — the save file. `poke_monitor/updates.py` — the update check.
 - `poke_monitor/sprites.py` — loads each poke pet's animations (standing, walking
   left/right, sleeping) and caches scaled / mirrored / rotated variants.
 - `poke_monitor/effects.py` — the occasional special effects (sparks, vines, water).

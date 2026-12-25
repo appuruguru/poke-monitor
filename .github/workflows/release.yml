@@ -21,6 +21,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
 
+      - name: Check the tag matches the app version
+        shell: bash
+        run: test "$GITHUB_REF_NAME" = "v$(python -c 'import poke_monitor; print(poke_monitor.__version__)')"
+
+      - name: Test
+        run: python -m pytest
+
       - name: Build exe
         run: python scripts/build.py
 

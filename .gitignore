@@ -6,3 +6,4 @@ dist/
 .venv/
 venv/
 run_log.txt
+.pytest_cache/

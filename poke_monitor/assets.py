@@ -11,6 +11,7 @@ cached under ASSETS_DIR:
 """
 import io
 import json
+import logging
 import os
 import shutil
 import urllib.error
@@ -19,7 +20,10 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageSequence
 
+from . import __version__
 from .config import APP_ID, ASSETS_DIR, PETS, STAND_FRAME_MS
+
+log = logging.getLogger(__name__)
 
 _STAND_DIR = "poke" + "mon"  # upstream's folder name for this sprite set
 STAND_URL = (
@@ -45,8 +49,18 @@ def missing_sprites() -> list[str]:
     return [name for name in PETS if not _has_frames(name)]
 
 
+def usable_sprites() -> list[str]:
+    """Species that can be shown, including ones whose art is out of date
+    because the re-download failed."""
+    def usable(name):
+        folder = os.path.join(ASSETS_DIR, name)
+        return all(os.path.isfile(os.path.join(folder, f)) for f in ("meta.json", "stand_0.png"))
+
+    return [name for name in PETS if usable(name)]
+
+
 def _get(url: str, optional: bool = False) -> bytes | None:
-    req = urllib.request.Request(url, headers={"User-Agent": f"{APP_ID}/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": f"{APP_ID}/{__version__}"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.read()
@@ -118,26 +132,39 @@ def _fetch_pmd(dex_id: int, folder: str, meta: dict) -> None:
             f.write(credits)
 
 
-def download_sprites(names, progress=None) -> None:
-    """Download and slice each named pet. Raises OSError (incl. URLError) on failure."""
-    os.makedirs(ASSETS_DIR, exist_ok=True)
+def download_sprites(names, progress=None) -> dict[str, Exception]:
+    """Download and slice each named species. One failing doesn't stop the
+    others; returns {name: error} for those that did."""
+    failed = {}
     for i, name in enumerate(names, 1):
         if progress:
             progress(i, len(names), name)
-        dex_id = PETS[name]
-        stand_gif = _get(STAND_URL.format(id=dex_id))
+        try:
+            _download_one(name)
+        # Besides network and disk errors, a garbled reply can fail in the XML,
+        # number or image parsing.
+        except (OSError, ValueError, SyntaxError, EOFError) as exc:
+            log.warning("Couldn't download %s: %r", name, exc)
+            failed[name] = exc
+    return failed
 
-        final = os.path.join(ASSETS_DIR, name)
-        partial = final + ".partial"  # build aside, then swap in, so a failure never leaves half a sprite
-        shutil.rmtree(partial, ignore_errors=True)
-        os.makedirs(partial)
 
-        meta = {"version": META_VERSION, "stand_ms": STAND_FRAME_MS}
-        with Image.open(io.BytesIO(stand_gif)) as gif:
-            _save_frames(partial, "stand", [f.copy() for f in ImageSequence.Iterator(gif)])
-        _fetch_pmd(dex_id, partial, meta)
-        with open(os.path.join(partial, "meta.json"), "w", encoding="utf8") as f:
-            json.dump(meta, f)
+def _download_one(name: str) -> None:
+    os.makedirs(ASSETS_DIR, exist_ok=True)
+    dex_id = PETS[name]
+    stand_gif = _get(STAND_URL.format(id=dex_id))
 
-        shutil.rmtree(final, ignore_errors=True)
-        os.replace(partial, final)
+    final = os.path.join(ASSETS_DIR, name)
+    partial = final + ".partial"  # build aside, then swap in, so a failure never leaves half a sprite
+    shutil.rmtree(partial, ignore_errors=True)
+    os.makedirs(partial)
+
+    meta = {"version": META_VERSION, "stand_ms": STAND_FRAME_MS}
+    with Image.open(io.BytesIO(stand_gif)) as gif:
+        _save_frames(partial, "stand", [f.copy() for f in ImageSequence.Iterator(gif)])
+    _fetch_pmd(dex_id, partial, meta)
+    with open(os.path.join(partial, "meta.json"), "w", encoding="utf8") as f:
+        json.dump(meta, f)
+
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(partial, final)

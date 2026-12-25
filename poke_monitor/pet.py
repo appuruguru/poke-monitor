@@ -1,48 +1,31 @@
-"""A single desktop pet: a borderless always-on-top Tk window with a small
-state machine (idle / walk / sleep / fall / climb / drag) driven by the
-app's shared tick loop.
+"""A single desktop pet: a borderless always-on-top Tk window that draws a
+Mover (see movement.py), driven by the app's shared tick loop.
 """
 import random
 import tkinter as tk
 
 from . import effects, sprites, winutils
-from .config import (
-    CLIMB_CHANCE,
-    CLIMB_SPEED,
-    EFFECT_COOLDOWN_MAX_MS,
-    EFFECT_COOLDOWN_MIN_MS,
-    FALL_OFF_CHANCE,
-    GRAVITY,
-    IDLE_MAX,
-    IDLE_MIN,
-    MAX_CLIMB_PX,
-    RUN_CHANCE,
-    RUN_SPEED,
-    SLEEP_CHANCE,
-    SLEEP_MAX,
-    SLEEP_MIN,
-    TERMINAL_VELOCITY,
-    TRANSPARENT_KEY,
-    WALK_MAX,
-    WALK_MIN,
-    WALK_SPEED,
-)
+from .config import EFFECT_COOLDOWN_MAX_MS, EFFECT_COOLDOWN_MIN_MS, STAND_DRAW_EVERY, TRANSPARENT_KEY, WALK_SPEED
+from .movement import CLIMB, DRAG, IDLE, SLEEP, WALK, Mover
+from .roster import PetRecord
 from .settings import settings
 
-IDLE, WALK, SLEEP, FALL, CLIMB, DRAG = "idle", "walk", "sleep", "fall", "climb", "drag"
 
-_LEADING_MARGIN = 3
+class Pet(Mover):
+    def __init__(self, record: PetRecord, root: tk.Tk, monitors, on_right_click=None):
+        self.record = record
+        self.sprite = sprites.get_sprite_set(record.species, settings.scale)
 
+        # Spawn above the screen and fall in, eSheep-style, so it can land on
+        # whatever window (or the ground) happens to be below it.
+        width, height = self.sprite.width, self.sprite.height
+        left, _top, right, _bottom = monitors[0].work
+        super().__init__(
+            random.randint(left, max(left, right - width)), winutils.get_virtual_top() - height, width, height
+        )
 
-class Pet:
-    def __init__(self, name: str, root: tk.Tk, on_remove=None):
-        self.name = name
-        self.sprite = sprites.get_sprite_set(name, settings.scale)
-        self._on_remove = on_remove
-
-        # (self.x, self.y) is the top-left of the sprite's standing-size box and
-        # self.width/height its size; the window extends `pad` beyond that on
-        # every side, leaving room for effects (sparks, vines, water).
+        # The window extends `pad` beyond the sprite's box on every side, leaving
+        # room for effects (sparks, vines, water).
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
@@ -60,35 +43,20 @@ class Pet:
         self.canvas.bind("<ButtonPress-1>", self._on_press)
         self.canvas.bind("<B1-Motion>", self._on_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.canvas.bind("<ButtonPress-3>", self._on_right_click)
+        if on_right_click:
+            self.canvas.bind("<ButtonPress-3>", lambda event: on_right_click(self, event))
 
-        work_left, _work_top, work_right, _work_bottom = winutils.get_work_area()
-        virtual_top = winutils.get_virtual_screen()[1]
-        # Spawn above the screen and fall in, eSheep-style, so it can land on
-        # whatever window (or the ground) happens to be below it.
-        self.x = float(random.randint(work_left, max(work_left, work_right - self.width)))
-        self.y = float(virtual_top - self.height)
-        self.current_surface = None
-
-        self.facing_dir = random.choice([-1, 1])
-        self.speed = WALK_SPEED * settings.speed_multiplier
-        self.vy = 0.0
-        self.state = FALL
-        self.state_timer = 0
         self.anim_index = 0
         self._anim_accum_ms = 0.0
         self._anim_key_now = "stand"
+        self._drawn = {}  # what Tk was last told, so unchanged frames cost nothing
         self.effect = None
         self._effect_cooldown_ms = random.uniform(EFFECT_COOLDOWN_MIN_MS, EFFECT_COOLDOWN_MAX_MS)
-        self.climb_target_hwnd = None
         self._drag_offset = (0, 0)
         self.alive = True
+        self.hidden = False
 
         self._render()
-
-    @property
-    def hwnd(self):
-        return self.win.winfo_id()
 
     def _layout(self):
         self.width, self.height = self.sprite.width, self.sprite.height
@@ -102,7 +70,7 @@ class Pet:
         """Pick up a new settings.scale in place, keeping the pet's feet and centre where they are."""
         feet_y = self.y + self.height
         center_x = self.x + self.width / 2
-        self.sprite = sprites.get_sprite_set(self.name, settings.scale)
+        self.sprite = sprites.get_sprite_set(self.record.species, settings.scale)
         self._layout()
         self.x = center_x - self.width / 2
         self.y = feet_y - self.height
@@ -117,21 +85,30 @@ class Pet:
         except tk.TclError:
             pass
 
+    def set_hidden(self, hidden: bool):
+        if hidden == self.hidden:
+            return
+        self.hidden = hidden
+        if hidden:
+            if self.state == DRAG:  # the button release would never reach a hidden window
+                self._start_fall()
+            self.win.withdraw()
+        else:
+            self.win.deiconify()
+            self.win.attributes("-topmost", True)
+
+    @property
+    def resting(self) -> bool:
+        """Nothing about it needs the full tick rate."""
+        return self.hidden or self.state == SLEEP
+
     # ------------------------------------------------------------------ tick
 
     def tick(self, surfaces, dt_ms):
         if not self.alive:
             return
         self._advance_animation(dt_ms)
-        if self.state == DRAG:
-            self._render(dt_ms)
-            return
-        if self.state == FALL:
-            self._update_fall(surfaces)
-        elif self.state == CLIMB:
-            self._update_climb(surfaces)
-        else:
-            self._update_grounded(surfaces)
+        self.move(surfaces, dt_ms)
         self._render(dt_ms)
 
     def _anim_key(self):
@@ -162,156 +139,6 @@ class Pet:
             self._anim_accum_ms -= anim.durations[self.anim_index % anim.count]
             self.anim_index = (self.anim_index + 1) % anim.count
 
-    # --------------------------------------------------------------- states
-
-    def _enter_state(self, state):
-        self.state = state
-        if state == IDLE:
-            self.state_timer = random.randint(IDLE_MIN, IDLE_MAX)
-        elif state == WALK:
-            self.state_timer = random.randint(WALK_MIN, WALK_MAX)
-        elif state == SLEEP:
-            self.state_timer = random.randint(SLEEP_MIN, SLEEP_MAX)
-
-    def _find_current_surface(self, surfaces):
-        target_hwnd = self.current_surface.hwnd if self.current_surface else None
-        return next((s for s in surfaces if s.hwnd == target_hwnd), None)
-
-    def _update_grounded(self, surfaces):
-        match = self._find_current_surface(surfaces)
-        vtop = winutils.get_virtual_screen()[1]
-        if match is None or match.y - self.height < vtop:
-            # Surface vanished, got covered, or moved (e.g. maximized) so that
-            # standing on it would put us out of view: drop off it.
-            self.state = FALL
-            self.vy = 0.0
-            return
-        self.current_surface = match
-        self.y = float(match.y - self.height)
-        if self.x + self.width < match.left or self.x > match.right:
-            self.state = FALL
-            self.vy = 0.0
-            return
-
-        self.state_timer -= 1
-        if self.state_timer <= 0:
-            self._choose_next_grounded_state()
-            return
-
-        if self.state == WALK:
-            self._walk_step(surfaces, match)
-
-    def _choose_next_grounded_state(self):
-        if settings.sleep_enabled and random.random() < SLEEP_CHANCE:
-            self._enter_state(SLEEP)
-            return
-        base_speed = RUN_SPEED if random.random() < RUN_CHANCE else WALK_SPEED
-        self.speed = base_speed * settings.speed_multiplier
-        if random.random() < 0.5:
-            self.facing_dir *= -1
-        self._enter_state(WALK if random.random() < 0.7 else IDLE)
-
-    def _leading_x(self, direction):
-        return self.x + self.width if direction > 0 else self.x
-
-    def _find_wall(self, surfaces, direction):
-        if not settings.climbing_enabled:
-            return None
-        cur = self._leading_x(direction)
-        nxt = cur + direction * self.speed
-        lo, hi = (cur, nxt) if direction > 0 else (nxt, cur)
-        vtop = winutils.get_virtual_screen()[1]
-        best = None
-        for s in surfaces:
-            if s.hwnd == self.current_surface.hwnd:
-                continue
-            if s.y >= self.y - 4:
-                continue
-            if self.y - s.y > MAX_CLIMB_PX:
-                continue
-            if s.y - self.height < vtop:  # no room to stand fully in view up there
-                continue
-            edge_x = s.left if direction > 0 else s.right
-            if lo - _LEADING_MARGIN <= edge_x <= hi + _LEADING_MARGIN:
-                if best is None or s.y < best.y:
-                    best = s
-        return best
-
-    def _walk_step(self, surfaces, surface):
-        wall = self._find_wall(surfaces, self.facing_dir)
-        if wall is not None:
-            if random.random() < CLIMB_CHANCE:
-                self._start_climb(wall)
-            else:
-                self.facing_dir *= -1
-            return
-
-        next_leading = self._leading_x(self.facing_dir) + self.facing_dir * self.speed
-        if next_leading < surface.left or next_leading > surface.right:
-            if surface.hwnd is None:
-                # Walked off the side of the screen along the ground: come
-                # back in from the opposite side, still heading the same way.
-                if self.facing_dir > 0:
-                    self.x = float(surface.left - self.width + 1)
-                else:
-                    self.x = float(surface.right - 1)
-            elif random.random() < FALL_OFF_CHANCE:
-                self.state = FALL
-                self.vy = 0.0
-            else:
-                self.facing_dir *= -1
-            return
-
-        self.x += self.facing_dir * self.speed
-
-    def _start_climb(self, target):
-        edge_x = target.left if self.facing_dir > 0 else target.right
-        self.x = edge_x - self.width if self.facing_dir > 0 else float(edge_x)
-        self.climb_target_hwnd = target.hwnd
-        self.state = CLIMB
-
-    def _update_climb(self, surfaces):
-        match = next((s for s in surfaces if s.hwnd == self.climb_target_hwnd), None)
-        if match is None:
-            self.state = FALL
-            self.vy = 0.0
-            return
-        self.y -= CLIMB_SPEED * settings.speed_multiplier
-        target_y = match.y - self.height
-        if self.y <= target_y:
-            self.y = float(target_y)
-            self.current_surface = match
-            self._enter_state(WALK)
-
-    def _update_fall(self, surfaces):
-        prev_feet = self.y + self.height
-        self.vy = min(self.vy + GRAVITY, TERMINAL_VELOCITY)
-        self.y += self.vy
-        feet_y = self.y + self.height
-        center_x = self.x + self.width / 2
-
-        _vleft, vtop, _vright, vbottom = winutils.get_virtual_screen()
-        candidates = [
-            s for s in surfaces
-            if s.left <= center_x <= s.right
-            and prev_feet <= s.y <= feet_y
-            and s.y - self.height >= vtop  # must leave room to stand fully in view
-        ]
-        if candidates:
-            landing = min(candidates, key=lambda s: s.y)
-            self.y = float(landing.y - self.height)
-            self.vy = 0.0
-            self.current_surface = landing
-            self._enter_state(IDLE)
-            return
-
-        if feet_y > vbottom:
-            ground = min(surfaces, key=lambda s: 0 if s.hwnd is None else 1)
-            self.y = float(ground.y - self.height)
-            self.vy = 0.0
-            self.current_surface = ground
-            self._enter_state(IDLE)
-
     # ---------------------------------------------------------------- mouse
 
     def _on_press(self, event):
@@ -323,37 +150,38 @@ class Pet:
         win_x = self.win.winfo_x() + event.x - self._drag_offset[0]
         win_y = self.win.winfo_y() + event.y - self._drag_offset[1]
         self.x, self.y = float(win_x + self.pad), float(win_y + self.pad)
-        self.win.geometry(f"+{win_x}+{win_y}")
+        self._draw("position", (win_x, win_y), self._move_window)
 
     def _on_release(self, _event):
-        self.vy = 0.0
-        self.state = FALL
-
-    def _on_right_click(self, event):
-        menu = tk.Menu(self.win, tearoff=0)
-        menu.add_command(label=f"Remove {self.name.capitalize()}", command=self._request_remove)
-        menu.add_separator()
-        menu.add_command(label="Cancel")
-        try:
-            menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            menu.grab_release()
-
-    def _request_remove(self):
-        if self._on_remove:
-            self._on_remove(self.name)
+        self._start_fall()
 
     # -------------------------------------------------------------- render
 
+    def _draw(self, what, value, apply):
+        """Tell Tk about `value` only if it changed since last time."""
+        if self._drawn.get(what) != value:
+            self._drawn[what] = value
+            apply(value)
+
+    def _move_window(self, position):
+        if self.win.winfo_ismapped():  # much of walking's CPU cost is here, and this is cheaper than geometry()
+            winutils.move_window(self.win.winfo_id(), *position)
+        else:
+            self.win.geometry("+{}+{}".format(*position))
+
     def _render(self, dt_ms=0):
         key = self._anim_key()
+        frame = self.anim_index
+        if key == "stand":
+            frame -= frame % STAND_DRAW_EVERY
         mirror = key == "stand" and self.facing_dir > 0  # the standing sprites face left
         rotate = 0
         if self.state == CLIMB:
             # PIL rotates counter-clockwise for positive angles.
             rotate = 90 if self.facing_dir > 0 else -90
-        img = self.sprite.get_image(key, self.anim_index, mirror, rotate)
-        self.canvas.itemconfig(self.image_item, image=self.sprite.get_photo(key, self.anim_index, mirror, rotate))
+        img = self.sprite.get_image(key, frame, mirror, rotate)
+        photo = self.sprite.get_photo(key, frame, mirror, rotate)
+        self._draw("photo", photo, lambda p: self.canvas.itemconfig(self.image_item, image=p))
 
         # Feet stay on the box's bottom edge (centre for the rotated climbing pose).
         origin_x = round(self.pad + self.width / 2 - img.width / 2)
@@ -361,11 +189,14 @@ class Pet:
             origin_y = round(self.pad + self.height / 2 - img.height / 2)
         else:
             origin_y = round(self.pad + self.height - img.height)
-        self.canvas.coords(self.image_item, origin_x, origin_y)
+        origin = (origin_x, origin_y)
+        self._draw("origin", origin, lambda o: self.canvas.coords(self.image_item, *o))
 
-        self.win.geometry(f"+{int(self.x) - self.pad}+{int(self.y) - self.pad}")
-        self.canvas.itemconfig(self.z_item, state="normal" if self.state == SLEEP else "hidden")
-        self._update_effect(img, (origin_x, origin_y), dt_ms)
+        position = (int(self.x) - self.pad, int(self.y) - self.pad)
+        self._draw("position", position, self._move_window)
+        z_state = "normal" if self.state == SLEEP else "hidden"
+        self._draw("z", z_state, lambda z: self.canvas.itemconfig(self.z_item, state=z))
+        self._update_effect(img, origin, dt_ms)
 
     # ------------------------------------------------------------- effects
 
@@ -376,13 +207,13 @@ class Pet:
 
     def _update_effect(self, img, origin, dt_ms):
         can_play = (
-            settings.effects_enabled and self.state in (IDLE, WALK) and self.name in effects.EFFECTS
+            settings.effects_enabled and self.state in (IDLE, WALK) and self.record.species in effects.EFFECTS
         )
         if self.effect is None:
             if can_play:
                 self._effect_cooldown_ms -= dt_ms
                 if self._effect_cooldown_ms <= 0:
-                    self.effect = effects.EFFECTS[self.name]()
+                    self.effect = effects.EFFECTS[self.record.species]()
             return
         if not can_play:
             self._stop_effect()
